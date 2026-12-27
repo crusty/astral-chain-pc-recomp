@@ -1007,25 +1007,38 @@ static void ui_camera_refresh(Cpu *c, float want) {
 // moves them, for a draw whose vertex stage's uniform block 0 is one of these cameras'. A camera writes its matrices
 // through a holder (its class BLOCK_HOLDER): its first block's address at +0x38, the one it binds now at +0x78, which
 // moves on to another block when the camera is written anew (as the ratio changes for a movie and back). A flat
-// camera's holder is the first word of its record, the interface lens's at LENS_HOLDER. The holders are made once and
-// kept; each keeps its first block and the last three it bound, so the replay thread, up to a frame behind, still
-// knows the block of a draw recorded before a change. The ratio a scissor is moved by is taken when it is recorded
-// (res_wide_plane).
+// camera's holder is the first word of its record, the interface lens's at LENS_HOLDER. Each camera keeps its holder's
+// first block and the last three it bound, so the replay thread, up to a frame behind, still knows the block of a draw
+// recorded before a change; a new holder starts them anew, and one that no longer holds a holder's class clears them,
+// so an address the game has since given to something else is not taken for the plane's. The ratio a scissor is moved
+// by is taken when it is recorded (res_wide_plane).
 #define PLANE_KEPT 4
 static uint64_t g_holder[2];               // the second flat camera's holder, the interface lens's; 0 before it is seen
 static uint64_t g_plane[2][PLANE_KEPT];    // their blocks: [0] the first, [1] the one bound now, [2] and [3] before it
 
-static uint64_t holder_at(uint64_t p) {   // p when it holds a block holder, else 0; never faults
-    uint64_t cls;
-    return p && plat_mem_read(p, &cls, sizeof cls) && cls == (uint64_t)MOD_MAIN_BASE + BLOCK_HOLDER ? p : 0;
+static void plane_forget(int i) {   // camera i's blocks, cleared
+    for (int j = 0; j < PLANE_KEPT; j++) __atomic_store_n(&g_plane[i][j], 0, __ATOMIC_RELAXED);
 }
 
-// On the game's thread, once a frame (rt_wide_flat_w8): the holders' blocks, published for the replay.
+// The holder a camera writes its matrices through now (h, read from its record or lens), on the game's thread.
+static void plane_holder(int i, uint64_t h) {
+    if (h == __atomic_load_n(&g_holder[i], __ATOMIC_RELAXED)) return;
+    __atomic_store_n(&g_holder[i], h, __ATOMIC_RELAXED);
+    plane_forget(i);
+}
+
+// On the game's thread, once a frame: rt_wide_flat_w8 runs for each flat camera every frame (main+0x9e4420), the
+// second one among them, and refreshes both cameras' blocks for the replay from there. A holder is read without
+// faulting (plat_mem_read) and only while it still has a holder's class.
 static void plane_blocks_refresh(void) {
     for (int i = 0; i < 2; i++) {
-        uint64_t h = __atomic_load_n(&g_holder[i], __ATOMIC_RELAXED), first = 0, now = 0;
-        if (h) memcpy(&first, (const uint8_t *)(uintptr_t)h + 0x38, 8), memcpy(&now, (const uint8_t *)(uintptr_t)h + 0x78, 8);
-        uint64_t *k = g_plane[i];
+        uint64_t h = __atomic_load_n(&g_holder[i], __ATOMIC_RELAXED), w[16];
+        if (!h) continue;
+        if (!plat_mem_read(h, w, sizeof w) || w[0] != (uint64_t)MOD_MAIN_BASE + BLOCK_HOLDER) {
+            plane_forget(i);
+            continue;
+        }
+        uint64_t first = w[0x38 / 8], now = w[0x78 / 8], *k = g_plane[i];
         if (__atomic_load_n(&k[0], __ATOMIC_RELAXED) != first) __atomic_store_n(&k[0], first, __ATOMIC_RELAXED);
         if (__atomic_load_n(&k[1], __ATOMIC_RELAXED) == now) continue;
         for (int j = PLANE_KEPT - 1; j > 1; j--) __atomic_store_n(&k[j], __atomic_load_n(&k[j - 1], __ATOMIC_RELAXED), __ATOMIC_RELAXED);
@@ -1060,7 +1073,7 @@ void rt_wide_dirty_w8(Cpu *c) {
         if (ui) {   // the interface lens's block holder, for its scissors
             uint64_t h;
             memcpy(&h, lens + LENS_HOLDER, sizeof h);
-            if (h != __atomic_load_n(&g_holder[1], __ATOMIC_RELAXED)) __atomic_store_n(&g_holder[1], holder_at(h), __ATOMIC_RELAXED);
+            plane_holder(1, h);
         }
         float want = bits_f(&W.now), have;
         if (!ui) ui_camera_refresh(c, want);
@@ -1144,7 +1157,7 @@ void rt_wide_flat_w8(Cpu *c) {
     if (first && cam == first + 0x40) {
         uint64_t h;
         memcpy(&h, cam, sizeof h);
-        if (h != __atomic_load_n(&g_holder[0], __ATOMIC_RELAXED)) __atomic_store_n(&g_holder[0], holder_at(h), __ATOMIC_RELAXED);
+        plane_holder(0, h);
         plane_blocks_refresh();
         float want[6], have[6], r = bits_f(&W.now), k = r > WIDE_16X9 ? r / WIDE_16X9 : 1,
                                                     t = r < WIDE_16X9 ? WIDE_16X9 / r : 1;
