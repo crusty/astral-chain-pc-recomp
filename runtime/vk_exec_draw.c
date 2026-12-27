@@ -2470,33 +2470,39 @@ static int skip_shader(const GfxShader *vs, const GfxShader *fs) {
 // them that covers the whole plane (the dim veil behind a tutorial or a case's results, a transition, a picture of the
 // screen) is meant to cover the screen and would stop at the plane's edges: this returns the frame's ratio for such a
 // draw, recorded with its scissor (p_scissor.ratio), and draw_viewport scales its viewport to what the first flat
-// camera draws (wide_scissor.h); 0 for every other draw. A quad is the interface shader's: up to six vertices of 64
-// bytes in vertex stream 0 (four when it is drawn with six indices), the position first, placed by a row-major 3x4
-// matrix at the start of the vertex stage's uniform block 1; read where the game wrote them, they are taken through
-// that matrix (wide_quad_covers). A draw with a narrower scissor than the target is clipped by it and not a quad over
-// the screen.
-static float plane_cover(const VkExec *ex, int32_t count) {
+// camera draws (wide_scissor.h); 0 for every other draw. A quad is the interface shader's: triangles or quads of up
+// to six vertices of 64 bytes in vertex stream 0 (four when it is drawn with six indices) from the draw's first one
+// (first), the position first as 32-bit floats, placed by a row-major 3x4 matrix at the start of the vertex stage's
+// uniform block 1, which is read from the copy taken at the submit (vk_usnap_copy) when it is in it; they are taken
+// through that matrix (wide_quad_covers). The vertices are read where the game wrote them, up to a frame later: a
+// buffer the game had written anew since would be judged by its new contents. A draw with a narrower scissor than the
+// target is clipped by it and not a quad over the screen.
+static float plane_cover(const VkExec *ex, int prim, int32_t count, int32_t first) {
     const p_scissor *s = &ex->scissor;
     float r = s->ratio;
-    if (!ex->has_scissor || !r || count < 3 || count > 6 || !res_wide_plane_block(ex->ubo[NVN_STAGE_VS][0].addr)) return 0;
+    if (!ex->has_scissor || !r || count < 3 || count > 6 || first < 0 || prim < NVN_DRAW_PRIMITIVE_TRIANGLES ||
+        prim > NVN_DRAW_PRIMITIVE_QUADS || !res_wide_plane_block(ex->ubo[NVN_STAGE_VS][0].addr))
+        return 0;
     double k = ex->pass_scale > 1.0f ? ex->pass_scale : 1.0;
     if (!(s->x <= 0 && s->y <= 0 && s->x + (double)s->w >= ex->pass_w / k && s->y + (double)s->h >= ex->pass_h / k)) return 0;
     va_st a;
     memcpy(&a, &ex->pipe.vattr[0], sizeof a);
     const NVNbufferRange *vb = &ex->vbuf[0];
     const p_bind_buf *u = &ex->ubo[NVN_STAGE_VS][1];
-    // an indexed quad has six indices over four vertices: as many as the buffer holds, up to count
-    int n = vb->size / 64 < (uint64_t)count ? (int)(vb->size / 64) : count;
-    if (a.offset || a.stream || ex->pipe.vstream[0].stride != 64 || !vb->address || nvn_gpu_only(vb->address) || n < 3 ||
-        !u->addr || nvn_gpu_only(u->addr) || u->size < 32)
+    // an indexed quad has six indices over four vertices: as many as the buffer holds past the first, up to count
+    uint64_t held = vb->size / 64 > (uint64_t)first ? vb->size / 64 - (uint64_t)first : 0;
+    int n = held < (uint64_t)count ? (int)held : count;
+    if (a.offset || a.stream || (a.fmt != NVN_FORMAT_RG32F && a.fmt != NVN_FORMAT_RGB32F && a.fmt != NVN_FORMAT_RGBA32F) ||
+        ex->pipe.vstream[0].stride != 64 || !vb->address || nvn_gpu_only(vb->address) || n < 3 || !u->addr ||
+        nvn_gpu_only(u->addr) || u->size < 32)
         return 0;
     float m[8];
-    memcpy(m, (const void *)(uintptr_t)u->addr, sizeof m);
-    return wide_quad_covers((const float *)(uintptr_t)vb->address, n, 16, m) ? r : 0;
+    if (!vk_usnap_copy(u->addr, sizeof m, m)) memcpy(m, (const void *)(uintptr_t)u->addr, sizeof m);
+    return wide_quad_covers((const float *)(uintptr_t)(vb->address + (uint64_t)first * 64), n, 16, m) ? r : 0;
 }
 
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
-static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
+static int prepare_draw(VkExec *ex, int prim, int32_t count, int32_t first, int restart) {
     if (ex->render_disabled) return drop_draw(ex, VK_DROP_DISABLED, "rendering disabled");
     cb_res(ex);
     dummies_init();
@@ -2509,7 +2515,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (vk_hdr_track) vk_hdr_before_draw(ex);   // may end the pass: before the check below
     if (!ex->in_pass) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
     vk_exec_pass_begin(ex);
-    float cover = plane_cover(ex, count);
+    float cover = plane_cover(ex, prim, count, first);
     if (cover != ex->cover) ex->cover = cover, ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;   // draw_viewport depends on it
     VkRect2D sc = vk_exec_draw_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return drop_draw(ex, VK_DROP_SCISSOR, "empty scissor");
@@ -3199,7 +3205,7 @@ static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType
 static void op_draw(VkExec *ex, const p_draw *d) {
     c0_binst = (uint32_t)d->base_instance;
     if (d->count <= 0) { drop_draw(ex, VK_DROP_EMPTY, "zero vertex count"); return; }
-    if (!prepare_draw(ex, d->prim, d->count, 0)) return;
+    if (!prepare_draw(ex, d->prim, d->count, d->first, 0)) return;
     vk_exec_frame.draws++;
     uint32_t inst = d->instances > 0 ? (uint32_t)d->instances : 1, first = (uint32_t)d->first, n = (uint32_t)d->count;
     if (d->prim == NVN_DRAW_PRIMITIVE_QUADS && n >= 4) {   // quads become two triangles each
@@ -3253,7 +3259,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
     if (d->count <= 0) { drop_draw(ex, VK_DROP_EMPTY, "zero index count"); return; }
-    if (!prepare_draw(ex, d->prim, d->count, restart)) return;
+    if (!prepare_draw(ex, d->prim, d->count, d->base_vertex, restart)) return;
     vk_exec_frame.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
@@ -3301,7 +3307,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
         return warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
     if (!vk_mem_resolve(d->ibuf, 1, &ib) || ib.offset % (d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4))
         return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
-    if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
+    if (!prepare_draw(ex, d->prim, 0x7fffffff, 0, restart_for(ex, d->prim, d->itype))) return;
     vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_USE(ib, 0);   // the GPU reads the index count: any index up to the end of the pool may be read
