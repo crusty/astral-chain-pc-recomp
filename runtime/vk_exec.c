@@ -30,6 +30,7 @@
 #include "vk.h"
 #include "vk_exec.h"
 #include "vk_dlaa.h"
+#include "wide_scissor.h"
 
 #define WEAK __attribute__((weak))
 #define CALL_DEPTH 8
@@ -1094,18 +1095,36 @@ VkBuffer vk_exec_inline_buffer(VkDeviceSize size) {
     return t->b;
 }
 
-VkRect2D vk_exec_scissor(const VkExec *ex) {
+// The scissor in the pass's pixels, moved for a frame of ratio r (wide_scissor.h; 0 or 16:9: as the game gave it).
+static VkRect2D scissor_rect(const VkExec *ex, float r) {
     int64_t w = ex->pass_w, h = ex->pass_h;
     if (!ex->has_scissor) return (VkRect2D){{0, 0}, {(uint32_t)w, (uint32_t)h}};
     double k = ex->pass_scale > 1.0f ? ex->pass_scale : 1.0;
-    int64_t x0 = llround(ex->scissor.x * k), y0 = llround(ex->scissor.y * k);
-    int64_t x1 = llround((ex->scissor.x + ex->scissor.w) * k), y1 = llround((ex->scissor.y + ex->scissor.h) * k);
+    const p_scissor *s = &ex->scissor;
+    WideRect e = wide_scissor_px(s->x, s->y, s->w, s->h, w / k, h / k, k, r);
+    int64_t x0 = e.x0, y0 = e.y0, x1 = e.x1, y1 = e.y1;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > w) x1 = w;
     if (y1 > h) y1 = h;
     if (x1 <= x0 || y1 <= y0) return (VkRect2D){{0, 0}, {0, 0}};
     return (VkRect2D){{(int32_t)x0, (int32_t)y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+}
+
+VkRect2D vk_exec_scissor(const VkExec *ex) { return scissor_rect(ex, 0); }
+
+// A draw's scissor. In a frame of another shape than 16:9 the interface plane drawn through the second flat camera or
+// the interface camera is smaller than the target (resolution.c rt_wide_flat_w8, rt_wide_dirty_w8), and the game's
+// scissors for it still fill the target as the plane would: a draw whose vertex stage's uniform block 0 is one of
+// those cameras' (res_wide_plane_block) has its scissor moved by the ratio recorded with it. Everything else (the
+// scene, shadows, post-processing, clears, the minimap's picture through the first flat camera) keeps the game's.
+// The HUD blocks rt_wide_anchor moves to the top or bottom edge of a taller frame go further than the plane (36 px at
+// 16:10 in 720 rows) and would need that offset too, but none sets a scissor: in logged runs at 16:10 (the opening,
+// dialogue, a fight, the radial menu, pop-ups, menus) the interface camera's only scissors narrower than the target
+// were a box in the middle third of the right side, which rt_wide_anchor leaves where it is.
+VkRect2D vk_exec_draw_scissor(const VkExec *ex) {
+    float r = ex->scissor.ratio;
+    return scissor_rect(ex, ex->has_scissor && r && res_wide_plane_block(ex->ubo[0][0].addr) ? r : 0);   // [0]: VS
 }
 
 // ---- clears

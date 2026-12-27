@@ -706,7 +706,9 @@ NVN_API(nvnCommandBufferSetViewport) {
     float v[4] = {(float)(int)arg_x(c, 1), (float)(int)arg_x(c, 2), (float)(int)arg_x(c, 3), (float)(int)arg_x(c, 4)};
     set_viewports(cmd_of(c), 0, 1, v);
 }
-static void set_scissor(cmd_t *o, int x, int y, int w, int h) { *REC(o, OP_SCISSOR, p_scissor) = (p_scissor){x, y, w, h}; }
+static void set_scissor(cmd_t *o, int x, int y, int w, int h) {
+    *REC(o, OP_SCISSOR, p_scissor) = (p_scissor){x, y, w, h, res_wide_plane()};   // the ratio of the frame recorded
+}
 // void nvnCommandBufferSetScissor(NVNcommandBuffer *cmd, int x, int y, int w, int h)
 NVN_API(nvnCommandBufferSetScissor) {
     set_scissor(cmd_of(c), (int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 4));

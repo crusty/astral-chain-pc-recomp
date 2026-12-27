@@ -139,7 +139,9 @@ typedef struct { const tex_t *dst; uint32_t seq; } p_photo_fill;
 typedef struct { int32_t index, mask; float rgba[4]; } p_clear_color;
 typedef struct { float depth; int32_t depth_mask, stencil, stencil_mask; } p_clear_ds;
 typedef struct { int32_t first, n; float v[16][6]; } p_viewports;          // x, y, w, h, near, far (near and far are overridden by DEPTH_RANGE)
-typedef struct { int32_t x, y, w, h; } p_scissor;
+// ratio: the frame's shape when it was recorded where the interface plane is reshaped (resolution.c res_wide_plane),
+// for a draw of that plane (vk_exec.c vk_exec_draw_scissor); 0 keeps the rectangle as the game gave it.
+typedef struct { int32_t x, y, w, h; float ratio; } p_scissor;
 typedef struct { int32_t value; } p_flag;   // TOTK: single boolean render state (OP_DEPTH_CLAMP)
 typedef struct { int32_t mode; int32_t pad; uint64_t addr; } p_render_cond;   // TOTK: SetRenderEnableConditional: mode 0 = render if the two NVNcounterData.counter values at addr / addr+16 are equal, 1 = if not equal
 typedef struct { int32_t enable; uint32_t index; } p_prim_restart;   // SetPrimitiveRestart: indexed strips restart at index
