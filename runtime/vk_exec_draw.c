@@ -31,6 +31,7 @@
 #include "vk_exec.h"
 #include "platform/platform.h"
 #include "vk_dlaa.h"
+#include "wide_scissor.h"
 
 #define MAX_BINDINGS 128
 #define MAX_DESC 1024
@@ -2265,6 +2266,7 @@ static VkViewport draw_viewport(VkExec *ex) {
     }
     if (w < 1) w = 1;
     if (h < 1) h = 1;
+    wide_cover_viewport(ex->cover, &x, &y, &w, &h);   // a quad over the whole interface plane (plane_cover)
     VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
     vk_dlaa_viewport(ex, &v);   // the scene's draws move by the DLAA jitter
     return v;
@@ -2463,6 +2465,36 @@ static int skip_shader(const GfxShader *vs, const GfxShader *fs) {
     return 0;
 }
 
+// In a frame of another shape than 16:9 the second flat camera and the interface camera show the 1280x720 plane
+// smaller than the target, around its middle (resolution.c rt_wide_flat_w8, rt_wide_dirty_w8). A quad drawn through
+// them that covers the whole plane (the dim veil behind a tutorial or a case's results, a transition, a picture of the
+// screen) is meant to cover the screen and would stop at the plane's edges: this returns the frame's ratio for such a
+// draw, recorded with its scissor (p_scissor.ratio), and draw_viewport scales its viewport to what the first flat
+// camera draws (wide_scissor.h); 0 for every other draw. A quad is the interface shader's: up to six vertices of 64
+// bytes in vertex stream 0 (four when it is drawn with six indices), the position first, placed by a row-major 3x4
+// matrix at the start of the vertex stage's uniform block 1; read where the game wrote them, they are taken through
+// that matrix (wide_quad_covers). A draw with a narrower scissor than the target is clipped by it and not a quad over
+// the screen.
+static float plane_cover(const VkExec *ex, int32_t count) {
+    const p_scissor *s = &ex->scissor;
+    float r = s->ratio;
+    if (!ex->has_scissor || !r || count < 3 || count > 6 || !res_wide_plane_block(ex->ubo[NVN_STAGE_VS][0].addr)) return 0;
+    double k = ex->pass_scale > 1.0f ? ex->pass_scale : 1.0;
+    if (!(s->x <= 0 && s->y <= 0 && s->x + (double)s->w >= ex->pass_w / k && s->y + (double)s->h >= ex->pass_h / k)) return 0;
+    va_st a;
+    memcpy(&a, &ex->pipe.vattr[0], sizeof a);
+    const NVNbufferRange *vb = &ex->vbuf[0];
+    const p_bind_buf *u = &ex->ubo[NVN_STAGE_VS][1];
+    // an indexed quad has six indices over four vertices: as many as the buffer holds, up to count
+    int n = vb->size / 64 < (uint64_t)count ? (int)(vb->size / 64) : count;
+    if (a.offset || a.stream || ex->pipe.vstream[0].stride != 64 || !vb->address || nvn_gpu_only(vb->address) || n < 3 ||
+        !u->addr || nvn_gpu_only(u->addr) || u->size < 32)
+        return 0;
+    float m[8];
+    memcpy(m, (const void *)(uintptr_t)u->addr, sizeof m);
+    return wide_quad_covers((const float *)(uintptr_t)vb->address, n, 16, m) ? r : 0;
+}
+
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (ex->render_disabled) return drop_draw(ex, VK_DROP_DISABLED, "rendering disabled");
@@ -2477,6 +2509,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (vk_hdr_track) vk_hdr_before_draw(ex);   // may end the pass: before the check below
     if (!ex->in_pass) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
     vk_exec_pass_begin(ex);
+    float cover = plane_cover(ex, count);
+    if (cover != ex->cover) ex->cover = cover, ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;   // draw_viewport depends on it
     VkRect2D sc = vk_exec_draw_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return drop_draw(ex, VK_DROP_SCISSOR, "empty scissor");
     if (!ex->prog) {
