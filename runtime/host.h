@@ -336,6 +336,9 @@ void res_drawdist_live(void);                              // AC_DRAW_DISTANCE t
 float res_wide_tick(void);
 void res_wide_window(unsigned w, unsigned h);
 float res_wide_shape(void);                                // the shape of the frame being built, 0 for the picture's own
+float res_wide_plane(void);                                // its ratio where the interface plane is reshaped, else 0
+int res_wide_plane_block(uint64_t addr);                   // addr is a uniform block of that plane's cameras: 1 the second
+                                                           // flat camera's, 2 the interface camera's; else 0
 // The gameplay HUD (the hud setting, set nohud): the game's present switches the set when the setting changed.
 void res_hud_tick(void);
 // ---- code patches (patches.c) and the frame step (frame_rate.c)

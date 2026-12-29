@@ -2278,7 +2278,7 @@ static void record_fixed(VkExec *ex) {
         ex->recorded++;
     }
     if (ex->dirty & VK_EXEC_DIRTY_SCISSOR) {
-        VkRect2D r = vk_exec_scissor(ex);
+        VkRect2D r = vk_exec_draw_scissor(ex);
         vkCmdSetScissorWithCount(cb, 1, &r);
         ex->recorded++;
     }
@@ -2477,7 +2477,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (vk_hdr_track) vk_hdr_before_draw(ex);   // may end the pass: before the check below
     if (!ex->in_pass) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
     vk_exec_pass_begin(ex);
-    VkRect2D sc = vk_exec_scissor(ex);
+    VkRect2D sc = vk_exec_draw_scissor(ex);
     if (!sc.extent.width || !sc.extent.height) return drop_draw(ex, VK_DROP_SCISSOR, "empty scissor");
     if (!ex->prog) {
         warn_once(W_PROGRAM, "a draw without a bound program is skipped");
@@ -3086,7 +3086,7 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
         MQ.st[MQ.nst++] = ms;
     }
     q->st = (uint32_t)MQ.nst - 1;
-    q->v = draw_viewport(ex), q->sc = vk_exec_scissor(ex);
+    q->v = draw_viewport(ex), q->sc = vk_exec_draw_scissor(ex);
     q->bias[0] = ex->poly_offset.units, q->bias[1] = ex->poly_offset.clamp, q->bias[2] = ex->poly_offset.factor;
     q->vb = mo_vertex_buffers(ex);
     q->ib = ib, q->ib_off = ib_off;
@@ -3440,6 +3440,9 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     }
     case OP_BIND_UBO: {
         const p_bind_buf *b = payload;
+        // the scissor of a draw depends on the vertex stage's block 0 (vk_exec_draw_scissor): recorded again
+        if (b->stage == NVN_STAGE_VS && b->index == 0 && ex->scissor.ratio && ex->ubo[0][0].addr != b->addr)
+            ex->dirty |= VK_EXEC_DIRTY_SCISSOR;
         if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 18) ex->ubo[b->stage][b->index] = *b;
         bind_gen++;
         break;

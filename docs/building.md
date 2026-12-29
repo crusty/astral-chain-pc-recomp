@@ -355,6 +355,7 @@ change passes these, all run with `.venv`:
 | `tests\diff\atomic.py` | exclusive load/store sequences and ARMv8.1 atomics | no |
 | `tests\diff\func.py` | whole functions as the generator emits them, loops, jump tables and calls included (calls go to a stub that checks the registers at the call); `--abi-trust --ipa generated\v101\ipa.json` for the default lift's register syncs, without them for `gen.py --no-abi-trust` | yes |
 | `tests\flags_check.py` | the function-local flag helpers of `runtime\cpu.h` against its packed ones | no |
+| `tests\wide_scissor_check.py` | the interface plane's scissors in frames of other shapes than 16:9 (`runtime\wide_scissor.h`, `aspect = wide`) against values worked out by hand | no |
 | `tests\excl_mt.py` | the exclusive monitor helpers under contention, a changed value and a restored one (ABA, which the compare-and-swap does not see: reported, not failed), on several threads | no |
 | `tests\excl_windows.py` | every exclusive window of the game's modules computes from registers alone (no memory access or call between the load and the store exclusive), the condition under which the compare-and-swap of `cpu.h` behaves as hardware; must report 0 windows | yes |
 | `tests\jumptables_check.py` | `recomp/jumptables.py` against a Unicorn oracle; must report 0 disagreements and 0 unverified bases | yes |

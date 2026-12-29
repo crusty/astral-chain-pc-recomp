@@ -858,6 +858,8 @@ void res_sizes(unsigned out[2], unsigned scene[2]) {
 #define LENS_ASPECT 0x278    // float
 #define UI_CAMERA 0xDC1910ull   // main: the pointer to the interface camera's handle (main+0x9044f0)
 #define FLAT_CAMERAS 0xDC2D50ull   // main: the pointer to the pointer to the flat cameras' array (main+0x9e4030)
+#define BLOCK_HOLDER 0xdb6018ull   // main: the class of a camera's uniform-block holder (its first word)
+#define LENS_HOLDER 0x248          // the lens's block holder (the interface lens's, as found on 1.0.1)
 
 static struct {
     int set;            // the wide set (rt_patch_set), -1 when the generated C lacks it
@@ -1000,6 +1002,65 @@ static void ui_camera_refresh(Cpu *c, float want) {
     c->nzcv = nzcv;
 }
 
+// ---- the interface plane's scissors (wide_scissor.h, vk_exec.c vk_exec_draw_scissor). The game's scissors for what it
+// draws through the second flat camera or the interface camera are set as if the plane filled the target; the replay
+// moves them, for a draw whose vertex stage's uniform block 0 is one of these cameras'. A camera writes its matrices
+// through a holder (its class BLOCK_HOLDER): its first block's address at +0x38, the one it binds now at +0x78, which
+// moves on to another block when the camera is written anew (as the ratio changes for a movie and back). A flat
+// camera's holder is the first word of its record, the interface lens's at LENS_HOLDER. Each camera keeps its holder's
+// first block and the last three it bound, so the replay thread, up to a frame behind, still knows the block of a draw
+// recorded before a change; a new holder starts them anew, and one that no longer holds a holder's class clears them,
+// so an address the game has since given to something else is not taken for the plane's. The ratio a scissor is moved
+// by is taken when it is recorded (res_wide_plane).
+#define PLANE_KEPT 4
+static uint64_t g_holder[2];               // the second flat camera's holder, the interface lens's; 0 before it is seen
+static uint64_t g_plane[2][PLANE_KEPT];    // their blocks: [0] the first, [1] the one bound now, [2] and [3] before it
+
+static void plane_forget(int i) {   // camera i's blocks, cleared
+    for (int j = 0; j < PLANE_KEPT; j++) __atomic_store_n(&g_plane[i][j], 0, __ATOMIC_RELAXED);
+}
+
+// The holder a camera writes its matrices through now (h, read from its record or lens), on the game's thread.
+static void plane_holder(int i, uint64_t h) {
+    if (h == __atomic_load_n(&g_holder[i], __ATOMIC_RELAXED)) return;
+    __atomic_store_n(&g_holder[i], h, __ATOMIC_RELAXED);
+    plane_forget(i);
+}
+
+// On the game's thread, once a frame: rt_wide_flat_w8 runs for each flat camera every frame (main+0x9e4420), the
+// second one among them, and refreshes both cameras' blocks for the replay from there. A holder is read without
+// faulting (plat_mem_read) and only while it still has a holder's class.
+static void plane_blocks_refresh(void) {
+    for (int i = 0; i < 2; i++) {
+        uint64_t h = __atomic_load_n(&g_holder[i], __ATOMIC_RELAXED), w[16];
+        if (!h) continue;
+        if (!plat_mem_read(h, w, sizeof w) || w[0] != (uint64_t)MOD_MAIN_BASE + BLOCK_HOLDER) {
+            plane_forget(i);
+            continue;
+        }
+        uint64_t first = w[0x38 / 8], now = w[0x78 / 8], *k = g_plane[i];
+        if (__atomic_load_n(&k[0], __ATOMIC_RELAXED) != first) __atomic_store_n(&k[0], first, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&k[1], __ATOMIC_RELAXED) == now) continue;
+        for (int j = PLANE_KEPT - 1; j > 1; j--) __atomic_store_n(&k[j], __atomic_load_n(&k[j - 1], __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+        __atomic_store_n(&k[1], now, __ATOMIC_RELAXED);
+        if (rt_trace & RT_TRACE_PERF)
+            rt_log("resolution: wide: the %s camera binds uniform block %llx (its first %llx)", i ? "interface" : "second flat",
+                   (unsigned long long)now, (unsigned long long)first);
+    }
+}
+
+int res_wide_plane_block(uint64_t addr) {
+    for (int i = 0; addr && i < 2; i++)
+        for (int j = 0; j < PLANE_KEPT; j++)
+            if (__atomic_load_n(&g_plane[i][j], __ATOMIC_RELAXED) == addr) return 1 + i;
+    return 0;
+}
+
+float res_wide_plane(void) {
+    float r = res_wide_shape();
+    return r == WIDE_16X9 ? 0.0f : r;   // as rt_wide_flat_w8 compares: at 16:9 the plane fills the target
+}
+
 // main+0x9a3004 (ldr w8,[x24,#0x28c]), in the function that builds a lens's matrices: x24 = the lens, x23 = its
 // handle. A lens made 16:9 (its viewport says so, whatever ratio it holds now) takes the frame's ratio; when that
 // differs from the one it holds, the projection is built anew as for a dirty lens. w8 = the lens's dirty word.
@@ -1009,6 +1070,11 @@ void rt_wide_dirty_w8(Cpu *c) {
     memcpy(&dirty, lens + 0x28c, sizeof dirty);
     if (lens_16x9(lens)) {
         int ui = c->x[23] == *(const uint64_t *)((uintptr_t)MOD_MAIN_BASE + UI_CAMERA);
+        if (ui) {   // the interface lens's block holder, for its scissors
+            uint64_t h;
+            memcpy(&h, lens + LENS_HOLDER, sizeof h);
+            plane_holder(1, h);
+        }
         float want = bits_f(&W.now), have;
         if (!ui) ui_camera_refresh(c, want);
         memcpy(&have, lens + LENS_ASPECT, sizeof have);
@@ -1089,6 +1155,10 @@ void rt_wide_flat_w8(Cpu *c) {
     uint32_t dirty;
     memcpy(&dirty, cam + 0x30, sizeof dirty);
     if (first && cam == first + 0x40) {
+        uint64_t h;
+        memcpy(&h, cam, sizeof h);
+        plane_holder(0, h);
+        plane_blocks_refresh();
         float want[6], have[6], r = bits_f(&W.now), k = r > WIDE_16X9 ? r / WIDE_16X9 : 1,
                                                     t = r < WIDE_16X9 ? WIDE_16X9 / r : 1;
         memcpy(want, first + 0x18, sizeof want);

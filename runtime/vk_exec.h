@@ -203,7 +203,8 @@ extern int vk_hdr_track;
 void vk_hdr_draw(VkExec *ex, const VkPipeInfo *info);
 void vk_hdr_before_draw(VkExec *ex);   // before a draw's pass begins: frame generation's HUD-less copy (vk_hdr.c)
 // Scissor 0 clipped to the render area of the open pass; extent 0: nothing to draw.
-VkRect2D vk_exec_scissor(const VkExec *ex);
+VkRect2D vk_exec_scissor(const VkExec *ex);        // clears: the game's rectangle in the pass's pixels
+VkRect2D vk_exec_draw_scissor(const VkExec *ex);   // draws: that, moved for the interface plane of a wide frame
 void vk_exec_noatt_dims(const VkExec *ex, uint32_t *w, uint32_t *h);   // pass size when no attachment is set
 // 1: every target of the current pass (any 1: at least one) was rendered in the previous presented frame (per-frame
 // targets); 0 otherwise, or when the pass has none.
