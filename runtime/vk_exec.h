@@ -67,6 +67,9 @@ typedef struct VkExec {
     int has_vp;                          // a viewport was set; else the render area
     p_scissor scissor;                   // OP_SCISSOR (scissor 0)
     int has_scissor;                     // a scissor was set; else unbounded
+    float cover;                         // the frame's ratio when the draw covers the interface plane through a camera
+                                         // that shows it smaller (vk_exec_draw.c plane_cover): its viewport is scaled
+                                         // to the full target; 0: as given
     float depth_range[2];                // OP_DEPTH_RANGE: overrides the viewports' near and far
     uint32_t st_vmask[2], st_wmask[2], st_ref[2];   // OP_STENCIL per face (0 front, 1 back): compare mask, write mask, ref
     float point_size;                    // OP_BIND_STATE kind 6: NVN point size for the support buffer; 0 = never set = 1
